@@ -20,13 +20,13 @@ The system is built using a modular LangGraph state machine architecture with cl
 ## 🧠 Architecture Overview
 
 ```mermaid
-graph TD
-    A1[ Upload Resumes (Local)] --> B[Extract Text]
-    A2[ Fetch Resumes (Google Drive)] --> B
-    B --> C[ Evaluate with Gemini LLM]
-    C --> D1[ Save to Excel (.xlsx)]
-    D1 --> D2[ Upload to Google Sheets]
-    D2 --> E[ Cleanup (Optional)]
+flowchart TD
+A1["Upload Resumes Local"] --> B["Extract Text"]
+A2["Fetch Resumes Google Drive"] --> B
+B --> C["Evaluate with Gemini LLM"]
+C --> D1["Save to Excel"]
+D1 --> D2["Upload to Google Sheets"]
+D2 --> E["Cleanup"]
 ```
 
 - **Dual Input Paths**: Local file upload & Google Drive folder ingestion
