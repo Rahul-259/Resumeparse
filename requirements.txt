@@ -1,0 +1,15 @@
+langchain 
+langchain_huggingface 
+langchain_groq
+streamlit
+PyPDF2
+pandas
+numpy
+python-docx
+python-dotenv
+langgraph
+langchain_google_genai
+openpyxl
+pydrive2
+gspread
+gspread_formatting

@@ -1,0 +1,11 @@
+Key Responsibilities:
+• Perform in-depth analysis using GPT and other LLM-based models.
+• Apply RLHF methodologies to optimize and fine-tune model outputs.
+• Work closely with the AI/ML team on research and development projects.
+• Present progress and insights in regular team meetings.
+Required Skills:
+• Strong programming skills in Python and familiarity with relevant libraries.
+• Good understanding of GPT models and LLM-based architectures.
+• Knowledge of reinforcement learning, especially RLHF techniques.
+• Analytical mindset and strong problem-solving capabilities.
+• Ability to work collaboratively in a fast-paced team environment.

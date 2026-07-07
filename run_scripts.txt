@@ -1,0 +1,2 @@
+streamlit run agents\drive_uploader.py
+streamlit run agents\resume_screening_agent.py
