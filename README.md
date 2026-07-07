@@ -21,17 +21,17 @@ The system is built using a modular LangGraph state machine architecture with cl
 
 ```mermaid
 graph TD
-    A1[📁 Upload Resumes (Local)] --> B[🧾 Extract Text]
-    A2[🔗 Fetch Resumes (Google Drive)] --> B
-    B --> C[🤖 Evaluate with Gemini LLM]
-    C --> D1[📄 Save to Excel (.xlsx)]
-    D1 --> D2[📊 Upload to Google Sheets]
-    D2 --> E[🧹 Cleanup (Optional)]
+    A1[ Upload Resumes (Local)] --> B[Extract Text]
+    A2[ Fetch Resumes (Google Drive)] --> B
+    B --> C[ Evaluate with Gemini LLM]
+    C --> D1[ Save to Excel (.xlsx)]
+    D1 --> D2[ Upload to Google Sheets]
+    D2 --> E[ Cleanup (Optional)]
 ```
 
-- **Dual Input Paths**: Local file upload & Google Drive folder ingestion  
-- **LLM Evaluation Node**: Structured scoring, flagging, and question generation  
-- **Output Path**: Saves `.xlsx` → uploads to Google Sheets → optional cleanup  
+- **Dual Input Paths**: Local file upload & Google Drive folder ingestion
+- **LLM Evaluation Node**: Structured scoring, flagging, and question generation
+- **Output Path**: Saves `.xlsx` → uploads to Google Sheets → optional cleanup
 
 ---
 
@@ -53,26 +53,26 @@ resume-parse-ai/
 
 ## 🚀 Features
 
-- ✅ Upload resumes via local file or Google Drive folder  
-- ✅ Extract and clean text from PDF/DOCX  
-- ✅ Score resumes using Gemini-based LLM logic  
-- ✅ Auto-score via custom ML/DL/LLM rubric  
-- ✅ Generate conceptual interview questions  
-- ✅ Save results as `.xlsx` and upload to Google Sheets  
-- ✅ Automatically apply scoring formulas  
-- ✅ Optional cleanup after finalization  
+- ✅ Upload resumes via local file or Google Drive folder
+- ✅ Extract and clean text from PDF/DOCX
+- ✅ Score resumes using Gemini-based LLM logic
+- ✅ Auto-score via custom ML/DL/LLM rubric
+- ✅ Generate conceptual interview questions
+- ✅ Save results as `.xlsx` and upload to Google Sheets
+- ✅ Automatically apply scoring formulas
+- ✅ Optional cleanup after finalization
 
 ---
 
 ## 💻 System Requirements
 
-- Python ≥ 3.8  
-- Google Cloud Project  
-- Enabled APIs:  
-  - Google Drive API  
-  - Google Sheets API  
-- Gemini API Key (from Google Generative AI)  
-- `client_secrets.json` from Google Cloud Console  
+- Python ≥ 3.8
+- Google Cloud Project
+- Enabled APIs:
+  - Google Drive API
+  - Google Sheets API
+- Gemini API Key (from Google Generative AI)
+- `client_secrets.json` from Google Cloud Console
 
 ---
 
@@ -169,11 +169,10 @@ Make sure you’re authenticated with Google (it will prompt you to connect the 
 
 ## 🧠 LLM Evaluation Logic
 
-- **Model**: `gemini-2.0-flash` via `ChatGoogleGenerativeAI`  
-- **Pipeline**: LangChain → PromptTemplate → Gemini → OutputParser  
+- **Model**: `gemini-2.0-flash` via `ChatGoogleGenerativeAI`
+- **Pipeline**: LangChain → PromptTemplate → Gemini → OutputParser
 - **Outputs**:
   - `name`, `score`, `green_flags`, `red_flags`, `skills`,`interview_questions`, `field`, `institution`, `GitHub`, `LinkedIn` , `remarks`
-  
 - **Evaluation Highlights**:
   - Penalizes missing ML/DL/LLM projects
   - Prioritizes applied experience over certifications
@@ -208,4 +207,3 @@ Make sure you’re authenticated with Google (it will prompt you to connect the 
 Unauthorized use, distribution, or modification of this codebase is strictly prohibited without prior written permission from the author or organization.
 
 ---
-
