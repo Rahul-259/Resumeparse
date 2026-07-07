@@ -30,6 +30,10 @@ from openpyxl.utils import get_column_letter
 
 load_dotenv()
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+MODEL_PROVIDER = os.getenv("MODEL_PROVIDER", "ollama").strip().lower()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash-lite").strip()
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1:8b").strip()
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
 CLIENT_SECRET_CANDIDATES = (
     "client_secrets.json",
     "client_secret_drive.json",
@@ -116,68 +120,80 @@ def get_sheets_client():
     return gspread.authorize(creds)
 
 def upload_excel_to_google_sheet(filename: str, upload_target: str, sheet_name: str, client, drive_service):
-    client_secrets_file = find_client_secrets_file()
-    if not client_secrets_file:
-        st.error("Missing Google OAuth client secrets JSON. Please place it in the directory.")
-        return None
-
-    # Load Excel file
-    df = pd.read_excel(filename)
-    df = df.replace([np.inf, -np.inf], "")
-    df = df.fillna("")
-
-    spreadsheet_id = extract_spreadsheet_id(upload_target)
-    if spreadsheet_id:
-        spreadsheet = client.open_by_key(spreadsheet_id)
-    else:
-        folder_id = extract_folder_id(upload_target)
-        if not folder_id:
-            st.error("Invalid upload target. Please enter a Google Drive folder link or Google Sheets link.")
-            return None
-
-        spreadsheet = get_or_create_resume_results_spreadsheet(
-            client, drive_service, folder_id, sheet_title="Resume Results"
-        )
-
-    # 2. Get or create worksheet tab
-    sheet_name_input = sheet_name.strip().capitalize()
+    """
+    Upload Excel file to Google Sheets.
+    Supports both Google Drive folder links and Google Sheets links.
+    """
     try:
-        worksheet = spreadsheet.worksheet(sheet_name_input)
-        existing = worksheet.get_all_values()
+        # Load Excel file
+        df = pd.read_excel(filename)
+        df = df.replace([np.inf, -np.inf], "")
+        df = df.fillna("")
 
-        is_sheet_empty = not existing or all(
-            all(cell.strip() == "" for cell in row) for row in existing
-        )
-        start_row = 1 if is_sheet_empty else len(existing) + 1
+        # Check if upload_target is a spreadsheet link
+        spreadsheet_id = extract_spreadsheet_id(upload_target)
+        
+        if spreadsheet_id:
+            # Open existing Google Sheet
+            spreadsheet = client.open_by_key(spreadsheet_id)
+        else:
+            # Check if it's a folder link
+            folder_id = extract_folder_id(upload_target)
+            if not folder_id:
+                st.error("❌ Invalid link. Please provide a Google Drive folder link or Google Sheets link.")
+                return None
 
-    except gspread.exceptions.WorksheetNotFound:
-        worksheet = spreadsheet.add_worksheet(title=sheet_name_input, rows="1000", cols=str(len(df.columns)))
-        start_row = 1
+            # Create new spreadsheet in the folder
+            spreadsheet = get_or_create_resume_results_spreadsheet(
+                client, drive_service, folder_id, sheet_title="Resume Results"
+            )
 
-    headers = df.columns.tolist()
+        # Get or create worksheet
+        sheet_name_input = sheet_name.strip().capitalize() if sheet_name.strip() else "Results"
+        
+        try:
+            worksheet = spreadsheet.worksheet(sheet_name_input)
+            existing = worksheet.get_all_values()
+            is_sheet_empty = not existing or all(all(cell.strip() == "" for cell in row) for row in existing)
+            start_row = 1 if is_sheet_empty else len(existing) + 1
+        except gspread.exceptions.WorksheetNotFound:
+            worksheet = spreadsheet.add_worksheet(title=sheet_name_input, rows="1000", cols=str(len(df.columns)))
+            start_row = 1
 
-    # Write data
-    if start_row == 1:
-        worksheet.update([headers] + df.values.tolist())
-        data_start = 2
-    else:
-        worksheet.update(range_name=f"A{start_row}", values=df.values.tolist())
-        data_start = start_row
+        headers = df.columns.tolist()
 
-    # Insert formula in "Total Score" column
-    col_analytical = headers.index("Analytical") + 1
-    col_communication = headers.index("Communication") + 1
-    col_resume_questions = headers.index("Resume questions score") + 1
-    col_python = headers.index("Python") + 1
-    col_mldllm = headers.index("ML/DL/LLM") + 1
-    total_col = headers.index("Total Score") + 1
+        # Write data to Google Sheet
+        if start_row == 1:
+            # New sheet - write headers and data
+            worksheet.update([headers] + df.values.tolist())
+            data_start = 2
+        else:
+            # Existing sheet - append data
+            worksheet.update(range_name=f"A{start_row}", values=df.values.tolist())
+            data_start = start_row
 
-    num_rows = len(df)
-    for i in range(data_start, data_start + num_rows):
-        formula = f"=SUM({col_num_to_letter(col_analytical)}{i}:{col_num_to_letter(col_mldllm)}{i})"
-        worksheet.update_cell(i, total_col, formula)
+        # Add formulas for Total Score column if it exists
+        try:
+            col_analytical = headers.index("Analytical") + 1
+            col_communication = headers.index("Communication") + 1
+            col_resume_questions = headers.index("Resume questions score") + 1
+            col_python = headers.index("Python") + 1
+            col_mldllm = headers.index("ML/DL/LLM") + 1
+            total_col = headers.index("Total Score") + 1
 
-    return spreadsheet
+            num_rows = len(df)
+            for i in range(data_start, data_start + num_rows):
+                formula = f"=SUM({col_num_to_letter(col_analytical)}{i}:{col_num_to_letter(col_mldllm)}{i})"
+                worksheet.update_cell(i, total_col, formula)
+        except ValueError:
+            # Scoring columns don't exist yet - that's okay
+            pass
+
+        return spreadsheet
+
+    except Exception as e:
+        st.error(f"❌ Upload error: {e}")
+        return None
 
 
 # --- Helper Functions ---
@@ -259,18 +275,11 @@ def get_or_create_resume_results_spreadsheet(client, drive_service, folder_id, s
         spreadsheet = client.open_by_key(files[0]['id'])
     else:
         spreadsheet = client.create(sheet_title)
-        # move into folder
         drive_service.files().update(
             fileId=spreadsheet.id,
             addParents=folder_id,
             removeParents="root",
             fields='id, parents').execute()
-
-        #if emails_input:
-            #emails_to_share = [email.strip() for email in emails_input.split(",") if email.strip()]
-
-            #for email in emails_to_share:
-            #   ss.share(email, perm_type='user', role='writer')
         
     spreadsheet.share(None, perm_type='anyone', role='writer')
     return spreadsheet
@@ -300,18 +309,48 @@ def list_and_download_drive_resumes(folder_url: str, download_dir: str):
 
     raise ValueError("Invalid Google Drive link. Please provide a folder link or a resume file link.")
 
-def extract_list(block_text):
-    # Extract lines starting with '-', ignoring empty lines
-    return [line.strip()[2:] for line in block_text.strip().splitlines() if line.strip().startswith("-")]
-
-def clean_json_text(text: str) -> str:
+def extract_json_from_text(text: str) -> Optional[dict]:
+    """
+    ROBUST JSON extraction that handles extra text before/after JSON.
+    Finds the first { and its matching }, extracts that JSON object.
+    """
     text = text.strip()
-    # Remove markdown JSON block wrapper if present
-    if text.startswith("```json"):
-        text = text[7:]
+    
+    # Remove markdown code blocks
+    if text.startswith("```"):
+        text = re.sub(r'^```(?:json|python|code)?\s*\n?', '', text, flags=re.MULTILINE)
     if text.endswith("```"):
-        text = text[:-3]
-    return text.strip()
+        text = re.sub(r'\n?```\s*$', '', text, flags=re.MULTILINE)
+    
+    text = text.strip()
+    
+    # Find the first opening brace
+    start_idx = text.find('{')
+    if start_idx == -1:
+        return None
+    
+    # Find the matching closing brace
+    brace_count = 0
+    end_idx = -1
+    for i in range(start_idx, len(text)):
+        if text[i] == '{':
+            brace_count += 1
+        elif text[i] == '}':
+            brace_count -= 1
+            if brace_count == 0:
+                end_idx = i
+                break
+    
+    if end_idx == -1:
+        return None
+    
+    # Extract just the JSON object
+    json_str = text[start_idx:end_idx + 1]
+    
+    try:
+        return json.loads(json_str)
+    except json.JSONDecodeError:
+        return None
 
 def get_result_filename(today: str) -> str:
     return f"resume_results_{today}.xlsx"
@@ -322,16 +361,43 @@ def extract_folder_id(drive_url):
 #--------------------------------
 
 # --- Step 2: LLM Chain using JSON Format ---
-def get_llm():
-    if not GOOGLE_API_KEY:
-        raise ValueError("GOOGLE_API_KEY is missing. Add a valid Gemini API key to .env.")
+def get_model_provider() -> str:
+    provider = MODEL_PROVIDER if MODEL_PROVIDER in {"ollama", "gemini"} else "ollama"
+    return provider
 
-    return ChatGoogleGenerativeAI(
-        model="gemini-2.0-flash-lite",
-        google_api_key=GOOGLE_API_KEY,
-        temperature=0,
-        max_tokens=800,
-    )
+
+def get_llm(provider: Optional[str] = None):
+    selected_provider = provider or get_model_provider()
+
+    if selected_provider == "gemini":
+        if not GOOGLE_API_KEY:
+            raise ValueError(
+                "GOOGLE_API_KEY is missing. Add a valid Gemini API key to .env or switch MODEL_PROVIDER to ollama."
+            )
+
+        return ChatGoogleGenerativeAI(
+            model=GEMINI_MODEL,
+            google_api_key=GOOGLE_API_KEY,
+            temperature=0,
+            max_tokens=1000,
+        )
+
+    if selected_provider == "ollama":
+        try:
+            from langchain_ollama import ChatOllama
+        except ModuleNotFoundError as e:
+            raise RuntimeError(
+                "Missing dependency `langchain_ollama`. Install project requirements in the same Python "
+                "environment that runs Streamlit, or launch Streamlit from the project virtualenv."
+            ) from e
+
+        return ChatOllama(
+            model=OLLAMA_MODEL,
+            base_url=OLLAMA_BASE_URL,
+            temperature=0,
+        )
+
+    raise ValueError(f"Unsupported MODEL_PROVIDER '{selected_provider}'. Use 'ollama' or 'gemini'.")
 
 
 def get_resume_screener_chain():
@@ -342,7 +408,9 @@ def get_resume_screener_chain():
         Do not penalize web projects if ML/DL/LLM work is also present.
         Generate concise, targeted interview questions based on the candidate's ML/DL/LLM work.
         If no such work exists, generate conceptual ML questions.
-        Return valid JSON only with no markdown or commentary.
+        
+        Return ONLY the JSON object with no markdown code blocks, no extra text, no reasoning.
+        Do not include any text after the closing brace.
 
         {{
         "name": "Candidate Name",
@@ -354,7 +422,7 @@ def get_resume_screener_chain():
             "Question 1", "Question 2", "Question 3", "Question 4", "Question 5"
         ],
         "field": "the field which he/she is pursuing from his/her university",
-        "institution" : "If the candidate is currently studying, return only their university name; otherwise, return the company or institute they are working at—never include both. "
+        "institution": "If currently studying, return only university name; otherwise, company/institute name only.",
         "github_profile": "https://github.com/username",
         "github_projects": ["https://github.com/user/project1", "https://github.com/user/project2"],
         "linkedin_links": ["https://linkedin.com/in/example"]
@@ -370,32 +438,18 @@ def get_resume_screener_chain():
 
     return prompt | llm | StrOutputParser()
 
-# --- Step 3: Push to Google Sheet ---
-def push_to_sheet(name: str, score: int, green_flags: str, red_flags: str, date: str,
-                  timestamp: str, skills: str, interview_qs: str,
-                  github_links: str, linkedin_links: str, sheety_url: str):
-    payload = {
-        "sheet1": {
-            "name": name,
-            "score": score,
-            "green_flags": green_flags,
-            "red_flags": red_flags,
-            "date": date,
-            "timestamp": timestamp,
-            "skills": skills,
-            "interview_questions": interview_qs,
-            "github_links": github_links,
-            "linkedin_links": linkedin_links
-        }
-    }
-    response = requests.post(sheety_url, json=payload)
-    if not response.ok:
-        raise Exception(f"Sheety API error: {response.status_code}, {response.text}")
-    return response.json()
 
-# OR --- Step 3: Push to Excel Sheet ---
+def get_ollama_setup_message() -> str:
+    return (
+        "Ollama is not reachable. Install/start Ollama, then pull the configured model. "
+        f"Expected server: {OLLAMA_BASE_URL} | model: {OLLAMA_MODEL}. "
+        "Typical setup: `ollama serve` and `ollama pull llama3.1:8b`."
+    )
+
+
+# --- Step 3: Push to Excel Sheet ---
 def save_resume_data_to_excel(name, score, green_flags, red_flags, date,
-                               timestamp, skills, interview_questions,field,institution,
+                               timestamp, skills, interview_questions, field, institution,
                                github_links, linkedin_links):
     today = datetime.today().strftime("%Y-%m-%d")
     filename = get_result_filename(today) 
@@ -404,10 +458,10 @@ def save_resume_data_to_excel(name, score, green_flags, red_flags, date,
 
     def stringify(value):
         if isinstance(value, list):
-            return "\n".join(str(v) for v in value if v is not None)
+            return "\n".join(str(v) for v in value if v is not None and str(v).strip())
         if value is None:
             return ""
-        return str(value)
+        return str(value).strip()
 
     data_row = {
         "name": name,
@@ -419,14 +473,14 @@ def save_resume_data_to_excel(name, score, green_flags, red_flags, date,
         "skills": stringify(skills),
         "interview_questions": stringify(interview_questions),
         "field": stringify(field),
-        "institution" : stringify(institution),
+        "institution": stringify(institution),
         "github_links": stringify(github_links),
         "linkedin_links": stringify(linkedin_links),
-        "Analytical" : 0,
-        "Communication" : 0,
+        "Analytical": 0,
+        "Communication": 0,
         "Resume questions score": 0,
-        "Python" : 0,
-        "ML/DL/LLM":0,
+        "Python": 0,
+        "ML/DL/LLM": 0,
         "Total Score": 0,
         "remarks": "",
     }
@@ -469,12 +523,16 @@ def finalize_excel_formulas():
 
     headers = [cell.value for cell in ws[1]]
 
-    col_analytical = headers.index("Analytical") + 1
-    col_communication = headers.index("Communication") + 1
-    col_resume_questions = headers.index("Resume questions score") + 1
-    col_python = headers.index("Python") + 1
-    col_mldllm = headers.index("ML/DL/LLM") + 1
-    col_total_score = headers.index("Total Score") + 1
+    try:
+        col_analytical = headers.index("Analytical") + 1
+        col_communication = headers.index("Communication") + 1
+        col_resume_questions = headers.index("Resume questions score") + 1
+        col_python = headers.index("Python") + 1
+        col_mldllm = headers.index("ML/DL/LLM") + 1
+        col_total_score = headers.index("Total Score") + 1
+    except ValueError:
+        # Columns might not exist
+        return
 
     # Get all data rows (excluding header)
     rows = list(ws.iter_rows(min_row=2, max_row=ws.max_row, values_only=True))
@@ -503,60 +561,12 @@ def finalize_excel_formulas():
 
     wb.save(filename)
 
-# OR --- Step 3: Push to csv ---
-def save_resume_data_to_csv(name, score, green_flags, red_flags, date,
-                            timestamp, skills, interview_questions,
-                            github_links, linkedin_links,prefix=""):
-    # Convert lists to readable comma-separated strings
-    green_flags_str = "; ".join(green_flags) if green_flags else "-"
-    red_flags_str = "; ".join(red_flags) if red_flags else "-"
-    skills_str = ", ".join(skills) if skills else "-"
-    interview_qs_str = " | ".join(interview_questions) if interview_questions else "-"
-    github_links_str = ", ".join(github_links) if github_links else "-"
-    linkedin_links_str = ", ".join(linkedin_links) if linkedin_links else "-"
-
-    # Create filename using today's date
-    today = datetime.today().strftime("%Y-%m-%d")
-    filename = f"{prefix}_resume_results_{today}.csv"
-
-    # Define the fieldnames (column headers)
-    fieldnames = [
-        "name", "score", "green_flags", "red_flags", "date",
-        "timestamp", "skills", "interview_questions",
-        "github_links", "linkedin_links"
-    ]
-
-    # Check if file already exists
-    file_exists = os.path.isfile(filename)
-
-    # Write or append the row
-    with open(filename, mode='a', newline='', encoding='utf-8') as csvfile:
-        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-
-        # Write header if file is new
-        if not file_exists:
-            writer.writeheader()
-
-        # Write the row with cleaned strings
-        writer.writerow({
-            "name": name,
-            "score": score,
-            "green_flags": green_flags_str,
-            "red_flags": red_flags_str,
-            "date": date,
-            "timestamp": timestamp,
-            "skills": skills_str,
-            "interview_questions": interview_qs_str,
-            "github_links": github_links_str,
-            "linkedin_links": linkedin_links_str
-        })
 
 # --- Step 4: Screening Node ---
 def resume_screening_node(state: dict):
     file = state["uploaded_file"]
     file_type = state["file_type"]
     job_desc = state["job_description"]
-    sheety_url = state.get("sheety_url")
 
     # Extract resume text
     if file_type == "pdf":
@@ -570,69 +580,76 @@ def resume_screening_node(state: dict):
     job_desc = prepare_job_description(job_desc)
 
     # Run the LLM chain
+    provider = get_model_provider()
     chain = get_resume_screener_chain()
-    # --- Rate limit: 14 requests per minute ---
-    RATE_LIMIT_SECONDS = 60 / 14  # ~4.29 seconds
+    rate_limit_seconds = 60 / 14 if provider == "gemini" else 0
     start_time = time.time()
+    
     try:
         result_text = chain.invoke({
             "resume_content": resume_text,
             "job_description": job_desc
         })
     except ChatGoogleGenerativeAIError as e:
+        error_text = str(e)
         if "API_KEY_SERVICE_BLOCKED" in str(e) or "PERMISSION_DENIED" in str(e):
             raise RuntimeError(
                 "Gemini access is blocked for the configured GOOGLE_API_KEY. "
                 "Enable the Generative Language API for that key/project or use a valid Gemini key."
             ) from e
+        if "RESOURCE_EXHAUSTED" in error_text or "429" in error_text:
+            raise RuntimeError(
+                "Gemini quota is exhausted for the configured API key/project. "
+                "Switch MODEL_PROVIDER to ollama for local inference, or add Gemini billing/quota."
+            ) from e
         raise
+    except requests.exceptions.RequestException as e:
+        if provider == "ollama":
+            raise RuntimeError(get_ollama_setup_message()) from e
+        raise RuntimeError(f"Resume screening failed: {e}") from e
     except Exception as e:
+        if provider == "ollama" and any(
+            marker in str(e).lower()
+            for marker in ("connection refused", "failed to connect", "nodename nor servname", "name or service not known")
+        ):
+            raise RuntimeError(get_ollama_setup_message()) from e
         raise RuntimeError(f"Resume screening failed: {e}") from e
 
-    ## calculating whether to sleep or continue as the rate limit is 15 requests per minute
+    # Rate limiting
     elapsed_time = time.time() - start_time
-    if elapsed_time < RATE_LIMIT_SECONDS:
-        time.sleep(RATE_LIMIT_SECONDS - elapsed_time)
+    if elapsed_time < rate_limit_seconds:
+        time.sleep(rate_limit_seconds - elapsed_time)
 
-    try:
-        cleaned_text = clean_json_text(result_text)
-        result = json.loads(cleaned_text)
-    except json.JSONDecodeError:
-        print("Failed to parse JSON. Raw output:\n", result_text)
-        raise
+    # Parse JSON - NEW ROBUST EXTRACTION
+    result = extract_json_from_text(result_text)
+    
+    if result is None:
+        st.error(f"❌ Failed to extract JSON from LLM response")
+        st.error(f"Raw output:\n```\n{result_text[:500]}...\n```")
+        raise ValueError("Could not extract valid JSON from LLM response")
 
+    # Extract fields with defaults
     name = result.get("name", "Unknown")
     score = result.get("score", 0)
     green_flags = result.get("green_flags", [])
     red_flags = result.get("red_flags", [])
     skills = result.get("skills", [])
     interview_questions = result.get("interview_questions", [])
-    field=result.get("field","")
-    institution=result.get("institution","")
+    field = result.get("field", "")
+    institution = result.get("institution", "")
     github_links = [result.get("github_profile", "")] + result.get("github_projects", [])
+    github_links = [link for link in github_links if link and isinstance(link, str) and link.strip()]
     linkedin_links = result.get("linkedin_links", [])
+    linkedin_links = [link for link in linkedin_links if link and isinstance(link, str) and link.strip()]
 
     # Timestamp
     now = datetime.now()
     date = now.strftime("%Y-%m-%d")
     timestamp = now.strftime("%H:%M:%S")
     
-    
-
-    # Push to csv/google sheet/txt if enabled
-
+    # Save to Excel
     save_resume_data_to_excel(name, score, green_flags, red_flags, date, timestamp,
-                     skills, interview_questions,field,institution, github_links, linkedin_links)
-
-    #save_resume_data_to_csv(name, score, green_flags, red_flags, date, timestamp,skills, interview_questions, github_links, linkedin_links)
-
-
-    #with open("resume_output.txt", "a", encoding="utf-8") as f:
-            #f.write(output_text)
-        
-
-    #push_to_sheet(name, score, green_flags, red_flags, date, timestamp,skills, interview_questions, github_links, linkedin_links, sheety_url)
-
+                     skills, interview_questions, field, institution, github_links, linkedin_links)
 
     # Update state
     state.update({
@@ -644,7 +661,7 @@ def resume_screening_node(state: dict):
         "timestamp": timestamp,
         "skills": skills,
         "interview_questions": interview_questions,
-        "field" : field,
+        "field": field,
         "institution": institution,
         "github_links": github_links,
         "linkedin_links": linkedin_links
@@ -657,19 +674,18 @@ class ResumeScreeningState(TypedDict):
     uploaded_file: Any
     file_type: str
     job_description: str
-    sheety_url: Optional[str]
     name: Optional[str]
     score: Optional[int]
-    green_flags: Optional[str]
-    red_flags: Optional[str]
+    green_flags: Optional[list]
+    red_flags: Optional[list]
     date: Optional[str]
     timestamp: Optional[str]
-    skills: Optional[str]
-    interview_questions: Optional[str]
-    field : Optional[str]
+    skills: Optional[list]
+    interview_questions: Optional[list]
+    field: Optional[str]
     institution: Optional[str]
-    github_links: Optional[str]
-    linkedin_links: Optional[str]
+    github_links: Optional[list]
+    linkedin_links: Optional[list]
     
 
 def get_resume_screening_graph():
@@ -680,23 +696,54 @@ def get_resume_screening_graph():
     return builder.compile()
 
 
-
 # ---------- Streamlit Page ----------
 
-
 def run_resume_screening_app():
-    st.set_page_config(page_title="ResumeParseAI")
-    st.subheader("📄 ResumeParseAI")
-
-    job_description = st.text_area("📌 Paste Job Description", height=150)
-
-    upload_to_drive_path=st.text_area("Please enter the file path where you want to upload the resume results:")
-    #emails_input = st.text_input("✉️ Enter email(s) to share with (comma-separated)", value="")
-    sheet_name=st.text_input("Please enter the sheet name")
+    st.set_page_config(page_title="ResumeParseAI", layout="wide")
+    st.subheader("📄 ResumeParseAI - Batch Resume Screening")
     
-    upload_choice = st.radio("📤 Where are the resumes?", ["Local Folder", "Google Drive Folder"])
+    active_provider = get_model_provider()
+    active_model = OLLAMA_MODEL if active_provider == "ollama" else GEMINI_MODEL
+    st.caption(f"🤖 Active LLM: {active_provider.upper()} | Model: {active_model}")
+    
+    if active_provider == "ollama":
+        st.info("🔧 Using local Ollama inference - no rate limits!")
+    else:
+        st.warning("⚠️ Using Gemini API - 60 requests/min rate limit")
 
-     # Initialize session state for resume_files and results if not exist
+    # Main input section
+    col1, col2 = st.columns([2, 1])
+    
+    with col1:
+        job_description = st.text_area("📌 Paste Job Description", height=120)
+    
+    with col2:
+        st.markdown("### ⚙️ Configuration")
+        upload_choice = st.radio("Resume Source", ["Local Folder", "Google Drive"])
+        use_google_sheets = st.checkbox("📤 Upload to Google Sheets", value=True)
+
+    # Google Sheets destination
+    if use_google_sheets:
+        st.markdown("### 📊 Google Sheets Output")
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            sheet_link = st.text_input(
+                "Google Drive Folder Link or Google Sheet Link",
+                help="Paste a shareable link from Google Drive folder or existing Google Sheet"
+            )
+        
+        with col2:
+            sheet_name = st.text_input(
+                "Sheet Name",
+                value="Candidates",
+                help="Name of the worksheet (will be created if doesn't exist)"
+            )
+
+    # Resume source selection
+    st.markdown("---")
+    st.markdown("### 📁 Resume Source")
+    
     if "resume_files" not in st.session_state:
         st.session_state.resume_files = []
     if "results" not in st.session_state:
@@ -706,104 +753,140 @@ def run_resume_screening_app():
     if "uploaded" not in st.session_state:
         st.session_state.uploaded = False
 
-
-    if not st.session_state.processed:
-        st.session_state.results = []
-        st.session_state.resume_files = []
-    
-        if upload_choice == "Local Folder":
-            resume_dir = st.text_input("📁 Enter the full path to the local folder where resumes are present")
-            if resume_dir and os.path.isdir(resume_dir):
+    if upload_choice == "Local Folder":
+        resume_dir = st.text_input("📁 Full path to resume folder", placeholder="/path/to/resumes")
+        if resume_dir and st.button("🔍 Load Resumes from Folder"):
+            if os.path.isdir(resume_dir):
                 resume_files = list(pathlib.Path(resume_dir).glob("*.pdf")) + list(pathlib.Path(resume_dir).glob("*.docx"))
-                st.session_state.resume_files = [str(path) for path in resume_files]
-                resume_files = [str(path) for path in resume_files]
-                
-            elif resume_dir:
-                st.error("❌ The provided folder path is invalid or doesn't exist.")
+                if resume_files:
+                    st.session_state.resume_files = [str(path) for path in resume_files]
+                    st.success(f"✅ Found {len(resume_files)} resume(s)")
+                    st.info(f"Resumes: {', '.join([os.path.basename(f) for f in st.session_state.resume_files])}")
+                else:
+                    st.warning("⚠️ No PDF or DOCX files found in folder")
+            else:
+                st.error("❌ Folder path is invalid or doesn't exist")
 
-        elif upload_choice == "Google Drive Folder":
-            drive_link = st.text_input("🔗 Paste Google Drive Folder Link where resumes are present")
+    else:  # Google Drive
+        drive_link = st.text_input("🔗 Google Drive Folder Link", placeholder="https://drive.google.com/drive/folders/...")
+        if drive_link and st.button("🔍 Load Resumes from Drive"):
             temp_dir = "drive_downloads"
             os.makedirs(temp_dir, exist_ok=True)
-            if drive_link:
-                try:
-                    resume_files = list_and_download_drive_resumes(drive_link, temp_dir)  # <-- changed: now uses shared drive_service
-                    st.session_state.resume_files = resume_files 
-                except Exception as e:
-                    st.error(f"❌ Failed to fetch resumes: {e}")
+            try:
+                with st.spinner("⏳ Downloading resumes from Google Drive..."):
+                    resume_files = list_and_download_drive_resumes(drive_link, temp_dir)
+                if resume_files:
+                    st.session_state.resume_files = resume_files
+                    st.success(f"✅ Downloaded {len(resume_files)} resume(s)")
+                    st.info(f"Files: {', '.join([os.path.basename(f) for f in resume_files])}")
+                else:
+                    st.warning("⚠️ No PDF or DOCX files found in folder")
+            except Exception as e:
+                st.error(f"❌ Failed to download: {e}")
 
-    if st.session_state.resume_files and job_description and not st.session_state.processed:
-        st.session_state.processed = True 
-        graph = get_resume_screening_graph()
-        
-        for resume_path in st.session_state.resume_files:
-            file_ext = resume_path.suffix.lstrip('.') if isinstance(resume_path, pathlib.Path) else resume_path.split('.')[-1]
-            
-            with open(resume_path, "rb") as resume_file:
-                st.info(f"📝 Processing: {os.path.basename(resume_path)}")
-                with st.spinner("🧠 Screening resume..."):
-                    try:
-                        result = graph.invoke({
-                            "uploaded_file": resume_file,
-                            "file_type": file_ext.lower(),
-                            "job_description": job_description,  
-                        })
-                    except Exception as e:
-                        st.error(f"❌ Failed to process {os.path.basename(resume_path)}: {e}")
-                        st.session_state.processed = False
-                        return
-                st.session_state.results.append(result)
-                st.success(f"✅ Resume processed: {result['name']} (Score: {result['score']})")
-                st.divider()
-
-        
-        finalize_excel_formulas()
-        st.success("🎉 All resumes processed and saved!")
-        
+    # Processing section
+    st.markdown("---")
     
-    if st.session_state.results and st.session_state.processed and upload_to_drive_path and not st.session_state.uploaded:
-        today = datetime.today().strftime("%Y-%m-%d")
-        filename = get_result_filename(today)
-
-        today = datetime.today().strftime("%Y-%m-%d")
-        filename = get_result_filename(today)
-
-        client = get_sheets_client()
-        drive_service = get_drive_service()
-
-        spreadsheet = upload_excel_to_google_sheet(filename, upload_to_drive_path, sheet_name, client, drive_service)
-
-        if spreadsheet:
-            st.success("✅ Google Sheet updated successfully!")
-            st.markdown(f"[📄 Click here to open the sheet]({spreadsheet.url})")
-            try:
-                os.remove(filename)
-                st.info(f"🗑️ Local Excel file '{filename}' deleted after successful upload.")
-            except Exception as e:
-                st.warning(f"⚠️ Could not delete local file '{filename}': {e}")
-
-            try:
-                os.remove(filename)
-                st.info(f"🗑️ Local Excel file '{filename}' deleted after successful upload.")
-            except Exception as e:
-                st.warning(f"⚠️ Could not delete local file '{filename}': {e}")
-
-            if upload_choice == "Google Drive Folder":
+    if st.session_state.resume_files and job_description and not st.session_state.processed:
+        if st.button("🚀 Start Processing Resumes", key="process_btn"):
+            st.session_state.processed = True
+            st.session_state.uploaded = False
+            graph = get_resume_screening_graph()
+            
+            progress_bar = st.progress(0)
+            status_text = st.empty()
+            results_container = st.container()
+            
+            failed_count = 0
+            
+            for idx, resume_path in enumerate(st.session_state.resume_files):
+                file_ext = resume_path.split('.')[-1] if isinstance(resume_path, str) else resume_path.suffix.lstrip('.')
+                basename = os.path.basename(resume_path)
+                
+                status_text.info(f"📝 Processing ({idx+1}/{len(st.session_state.resume_files)}): {basename}")
+                
                 try:
-                    shutil.rmtree("drive_downloads")
-                    st.info("🧹 Temporary folder 'drive_downloads' cleaned up.")
+                    with open(resume_path, "rb") as resume_file:
+                        with st.spinner(f"🧠 Analyzing {basename}..."):
+                            result = graph.invoke({
+                                "uploaded_file": resume_file,
+                                "file_type": file_ext.lower(),
+                                "job_description": job_description,  
+                            })
+                        
+                        st.session_state.results.append(result)
+                        results_container.success(f"✅ {result['name']} | Score: {result['score']}")
+                        
                 except Exception as e:
-                    st.warning(f"⚠️ Could not delete 'drive_downloads' folder: {e}")
+                    failed_count += 1
+                    results_container.error(f"❌ Failed to process {basename}: {str(e)[:100]}")
+                
+                progress_bar.progress((idx + 1) / len(st.session_state.resume_files))
+            
+            # Finalize Excel
+            finalize_excel_formulas()
+            
+            status_text.empty()
+            
+            if st.session_state.results:
+                success_count = len(st.session_state.results)
+                st.success(f"🎉 Processing complete! {success_count} succeeded, {failed_count} failed")
+                
+                today = datetime.today().strftime("%Y-%m-%d")
+                filename = get_result_filename(today)
+                st.info(f"💾 Results saved to: {filename}")
+            else:
+                st.error(f"❌ All {failed_count} resumes failed to process")
+    
+    # Upload section
+    st.markdown("---")
+    
+    if st.session_state.results and st.session_state.processed and use_google_sheets and not st.session_state.uploaded:
+        if sheet_link and sheet_name:
+            if st.button("📤 Upload Results to Google Sheets", key="upload_btn"):
+                with st.spinner("⏳ Uploading to Google Sheets..."):
+                    try:
+                        today = datetime.today().strftime("%Y-%m-%d")
+                        filename = get_result_filename(today)
 
-            st.markdown(f"[📄 Click here to open the sheet]({spreadsheet.url})")
+                        client = get_sheets_client()
+                        drive_service = get_drive_service()
 
-        
+                        spreadsheet = upload_excel_to_google_sheet(
+                            filename, sheet_link, sheet_name, client, drive_service
+                        )
 
-    elif job_description:
-        st.warning("⚠️ No resumes found. Please check the folder path or Drive link.")
+                        if spreadsheet:
+                            st.session_state.uploaded = True
+                            st.balloons()
+                            st.success("✅ Successfully uploaded to Google Sheets!")
+                            st.markdown(
+                                f"### 📊 [Open Google Sheet]({spreadsheet.url})",
+                                unsafe_allow_html=True
+                            )
+                            
+                            # Cleanup
+                            try:
+                                os.remove(filename)
+                            except:
+                                pass
+
+                            if upload_choice == "Google Drive":
+                                try:
+                                    shutil.rmtree("drive_downloads")
+                                except:
+                                    pass
+                        else:
+                            st.error("❌ Upload failed - check Google Sheet link")
+                    
+                    except Exception as e:
+                        st.error(f"❌ Upload error: {str(e)}")
+        else:
+            st.warning("⚠️ Please enter Google Sheet link and sheet name to upload")
+    
+    elif st.session_state.processed and use_google_sheets and st.session_state.uploaded:
+        st.success("✅ Already uploaded! Refresh the page to process more resumes.")
 
 # ---------- Run App ----------
-run_resume_screening_app()
-
-
-
+if __name__ == "__main__":
+    run_resume_screening_app()

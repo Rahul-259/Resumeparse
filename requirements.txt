@@ -9,6 +9,7 @@ python-docx
 python-dotenv
 langgraph
 langchain_google_genai
+langchain_ollama
 openpyxl
 pydrive2
 gspread
